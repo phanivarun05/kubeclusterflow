@@ -59,6 +59,10 @@ func (s *Server) SetupRoutes() {
 	// Streams Helm Releases for a given context and namespace
 	s.router.HandleFunc("GET /api/releases", HandleGetHelmReleases)
 
+	// Detailed Inspection Endpoints
+	s.router.HandleFunc("GET /api/pods/{name}", HandlePodDetails)
+	s.router.HandleFunc("GET /api/releases/{name}", HandleHelmReleaseDetails)
+
 	// Kubernetes Liveness and Readiness
 	s.router.HandleFunc("GET /healthz", HandleHealthz)
 	s.router.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {

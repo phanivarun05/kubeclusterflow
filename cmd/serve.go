@@ -63,7 +63,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		// Start the informer manager in a separate goroutine
 		go func(ctx context.Context, manager *k8s.ClusterInformerManager) {
 			if err := manager.Start(ctx); err != nil {
-				slog.Info("Error starting informer for context %s: %v\n", "context", clusterContext, "err", err)
+				slog.Info("Error starting informer", "context", clusterContext, "err", err)
 			}
 		}(ctx, informerManager)
 	}
@@ -81,13 +81,13 @@ func runServe(cmd *cobra.Command, args []string) error {
 	go func() {
 		<-sigChan
 		slog.Info("Received shutdown signal. Stopping informers and server...")
-		cancel()   // Cancel the root context to stop all informers
-		os.Exit(0) // Exit the application
+		defer cancel() // Cancel the root context to stop all informers
+		os.Exit(0)     // Exit the application
 	}()
 
 	// Start the HTTP server
-	postString := fmt.Sprintf(":%s", portFlag)
-	return server.Start(postString)
+	portString := fmt.Sprintf(":%s", portFlag)
+	return server.Start(portString)
 
 }
 

@@ -1,10 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/phanivarun05/kubeclusterflow/internal/helm"
+	"k8s.io/apimachinery/pkg/api/errors"
+
 	//"github.com/phanivarun05/kubeclusterflow/internal/logger"
 	"github.com/phanivarun05/kubeclusterflow/internal/k8s"
 	"github.com/phanivarun05/kubeclusterflow/internal/lineage"
@@ -187,4 +193,98 @@ func HandleReadyz(w http.ResponseWriter, r *http.Request, cacheStore *localcache
 	// Optional
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(`{"status": "ready"}`))
+}
+
+type ErrorResponse struct {
+	Error   string `json:"error"`
+	Message string `json:"message,omitempty"`
+}
+
+func JSONError(w http.ResponseWriter, err string, message string, code int) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(code)
+
+	resp := ErrorResponse{
+		Error:   err,
+		Message: message,
+	}
+	json.NewEncoder(w).Encode(resp)
+}
+
+// WRITE_JSON encodes any payload (struct, map, slice) as JSON with the given status code
+func WRITE_JSON(w http.ResponseWriter, status int, detail any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+
+	if detail != nil {
+		_ = json.NewEncoder(w).Encode(detail)
+	}
+}
+
+// HandlePodDetails - Returns detailed pod inspection data
+func HandlePodDetails(w http.ResponseWriter, r *http.Request) {
+	clusterContext := strings.TrimSpace(r.URL.Query().Get("context"))
+	namespace := strings.TrimSpace(r.URL.Query().Get("namespace"))
+	podName := strings.TrimSpace(r.PathValue("name"))
+
+	if clusterContext == "" || namespace == "" || podName == "" {
+		JSONError(w, "HttpStatusBadRequest", "context, namespace, and pod name are required", 400)
+		return
+	}
+
+	// Bound cluster API call with a request timeout derived from r.Context()
+	reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	detail, err := k8s.GetPodDetails(reqCtx, clusterContext, namespace, podName)
+	if err != nil {
+		slog.Error("failed to fetch pod details",
+			slog.String("context", clusterContext),
+			slog.String("namespace", namespace),
+			slog.String("pod", podName),
+			slog.String("error", err.Error()),
+		)
+		if errors.IsNotFound(err) {
+			JSONError(w, "HttpNotFound", "pod not found", 404)
+			return
+		}
+		JSONError(w, "HttpBadGateway", "failed to retrive pod details", 502)
+		return
+	}
+	WRITE_JSON(w, 200, detail)
+}
+
+// HelmReleaseDetails - Returns detailed Helm Release inspection data
+func HandleHelmReleaseDetails(w http.ResponseWriter, r *http.Request) {
+	clusterContext := strings.TrimSpace(r.URL.Query().Get("context"))
+	namespace := strings.TrimSpace(r.URL.Query().Get("namespace"))
+	releaseName := strings.TrimSpace(r.PathValue("name"))
+
+	if clusterContext == "" || namespace == "" || releaseName == "" {
+		JSONError(w, "HttpBadRequest", "context, namespace, and release name are required", 400)
+		return
+	}
+
+	reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	detail, err := helm.GetReleaseDetails(reqCtx, clusterContext, namespace, releaseName)
+	if err != nil {
+		slog.Error("failed to fetch Helm release details",
+			slog.String("context", clusterContext),
+			slog.String("namespace", namespace),
+			slog.String("release", releaseName),
+			slog.String("error", err.Error()),
+		)
+
+		if errors.IsNotFound(err) {
+			JSONError(w, "HttpNotFound", "helm releases not found", 404)
+			return
+		}
+		JSONError(w, "HttpBadGateway", "failed to retrive helm release details", 502)
+		return
+	}
+	WRITE_JSON(w, 200, detail)
 }
