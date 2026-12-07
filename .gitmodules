@@ -1,0 +1,3 @@
+[submodule "ui/kube-cluster-compass"]
+	path = ui/kube-cluster-compass
+	url = https://github.com/phanivarun05/kube-cluster-compass.git

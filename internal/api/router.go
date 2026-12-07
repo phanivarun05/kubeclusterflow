@@ -74,7 +74,7 @@ func (s *Server) SetupRoutes() {
 	subFS, err := fs.Sub(frontendDist, "ui/dist")
 	if err != nil || hasNoFiles(subFS) {
 		s.router.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "tect/html; charset=utf-8")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Write([]byte(`<h2>KubeClusterFlow Backend Running 🚀</h2><p>Frontend UI not built yet. Access API endpoints at <a href="/api/pods">/api/pods</a> or <a href="/api/stream">/api/stream</a>.</p>`))
 		})
 	} else {
