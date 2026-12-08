@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/phanivarun05/kubeclusterflow/internal/localcache"
@@ -71,6 +73,8 @@ func (s *Server) SetupRoutes() {
 
 	// Static Frontend UI Serving
 	// Using Go's embed package to serve compiled react/vite dashboard build
+	// Static Frontend UI Serving
+	// Using Go's embed package to serve compiled react/vite dashboard build
 	subFS, err := fs.Sub(frontendDist, "ui/dist")
 	if err != nil || hasNoFiles(subFS) {
 		s.router.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +83,24 @@ func (s *Server) SetupRoutes() {
 		})
 	} else {
 		fileServer := http.FileServer(http.FS(subFS))
-		s.router.Handle("GET /", fileServer)
+		entryJS, entryCSS := findFrontendEntryAssets(subFS)
+		indexHTML := buildEmbeddedIndexHTML(entryJS, entryCSS)
+
+		s.router.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				http.NotFound(w, r)
+				return
+			}
+
+			cleanPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+			if cleanPath != "" && fileExists(subFS, cleanPath) {
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write([]byte(indexHTML))
+		})
 	}
 }
 
@@ -124,4 +145,47 @@ func LoggingMiddleWare(next http.Handler) http.Handler {
 			slog.Duration("duration", duraration),
 		)
 	})
+}
+
+func fileExists(fsys fs.FS, name string) bool {
+	info, err := fs.Stat(fsys, name)
+	return err == nil && !info.IsDir()
+}
+
+func findFrontendEntryAssets(fsys fs.FS) (jsPath string, cssPath string) {
+	entries, err := fs.ReadDir(fsys, "assets")
+	if err != nil {
+		return "", ""
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, "index-") && strings.HasSuffix(name, ".js") {
+			jsPath = "/assets/" + name
+		} else if strings.HasPrefix(name, "styles-") && strings.HasSuffix(name, ".css") {
+			cssPath = "/assets/" + name
+		}
+	}
+	return jsPath, cssPath
+}
+
+func buildEmbeddedIndexHTML(entryJS, entryCSS string) string {
+	var headTags strings.Builder
+	headTags.WriteString(`<meta charset="UTF-8" />`)
+	headTags.WriteString(`<meta name="viewport" content="width=device-width, initial-scale=1.0" />`)
+	headTags.WriteString(`<title>Kubeclusterflow — Live Pod & Helm Release Streams</title>`)
+	headTags.WriteString(`<link rel="icon" href="/favicon.png" />`)
+	if entryCSS != "" {
+		headTags.WriteString(fmt.Sprintf(`<link rel="stylesheet" href="%s" />`, entryCSS))
+	}
+
+	var bodyTags strings.Builder
+	bodyTags.WriteString(`<div id="root"></div>`)
+	if entryJS != "" {
+		bodyTags.WriteString(fmt.Sprintf(`<script type="module" src="%s"></script>`, entryJS))
+	}
+
+	return fmt.Sprintf("<!doctype html>\n<html lang=\"en\">\n<head>%s</head>\n<body>%s</body>\n</html>\n", headTags.String(), bodyTags.String())
 }
