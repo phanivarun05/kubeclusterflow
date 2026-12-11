@@ -23,7 +23,7 @@ type Server struct {
 	sseBroker  *SSEBroker
 }
 
-// constructor: Initializes the server and attatch dependencies
+// NewServer initializes the server and attaches dependencies.
 func NewServer(cacheStore *localcache.MemoryCacheStore, sseBroker *SSEBroker) *Server {
 	mux := http.NewServeMux()
 
@@ -33,21 +33,19 @@ func NewServer(cacheStore *localcache.MemoryCacheStore, sseBroker *SSEBroker) *S
 		sseBroker:  sseBroker,
 	}
 
-	// register all application routes
 	server.SetupRoutes()
 
 	return server
 }
 
-// Setting up Routes
+// SetupRoutes registers API, health, and embedded SPA routes.
 func (s *Server) SetupRoutes() {
-
 	// REST Snapshot Endpoint: Returns all classified pods.
 	s.router.HandleFunc("GET /api/pods", func(w http.ResponseWriter, r *http.Request) {
 		HandleGetPodsSnapshot(w, r, s.cacheStore)
 	})
 
-	// Real time SSE stream Endpoint: Streams live pod changes to web browser
+	// Real-time SSE stream Endpoint: Streams live pod changes to web browser.
 	s.router.HandleFunc("GET /api/stream", func(w http.ResponseWriter, r *http.Request) {
 		HandleSSEStream(w, r, s.sseBroker)
 	})
@@ -71,80 +69,45 @@ func (s *Server) SetupRoutes() {
 		HandleReadyz(w, r, s.cacheStore)
 	})
 
-	// Static Frontend UI Serving
-	// Using Go's embed package to serve compiled react/vite dashboard build
-	// Static Frontend UI Serving
-	// Using Go's embed package to serve compiled react/vite dashboard build
+	// Static Frontend UI Serving via go:embed
 	subFS, err := fs.Sub(frontendDist, "ui/dist")
 	if err != nil || hasNoFiles(subFS) {
 		s.router.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Write([]byte(`<h2>KubeClusterFlow Backend Running 🚀</h2><p>Frontend UI not built yet. Access API endpoints at <a href="/api/pods">/api/pods</a> or <a href="/api/stream">/api/stream</a>.</p>`))
+			_, _ = w.Write([]byte(`<h2>KubeClusterFlow Backend Running</h2><p>Frontend UI not built yet. Access API endpoints at <a href="/api/pods">/api/pods</a> or <a href="/api/stream">/api/stream</a>.</p>`))
 		})
-	} else {
-		fileServer := http.FileServer(http.FS(subFS))
-		entryJS, entryCSS := findFrontendEntryAssets(subFS)
-		indexHTML := buildEmbeddedIndexHTML(entryJS, entryCSS)
-
-		s.router.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				http.NotFound(w, r)
-				return
-			}
-
-			cleanPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-			if cleanPath != "" && fileExists(subFS, cleanPath) {
-				fileServer.ServeHTTP(w, r)
-				return
-			}
-
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Write([]byte(indexHTML))
-		})
+		return
 	}
+
+	fileServer := http.FileServer(http.FS(subFS))
+	embeddedIndex, hasIndexHTML := readEmbeddedIndex(subFS)
+
+	s.router.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
+
+		cleanPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if cleanPath != "" && fileExists(subFS, cleanPath) {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+
+		if hasIndexHTML {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(embeddedIndex)
+			return
+		}
+
+		http.NotFound(w, r)
+	})
 }
 
-// helper to check if embeded FS subfolder is empty
+// hasNoFiles checks whether the embedded filesystem root has no entries.
 func hasNoFiles(fsys fs.FS) bool {
 	entries, err := fs.ReadDir(fsys, ".")
 	return err != nil || len(entries) == 0
-}
-
-// Start the server
-func (s *Server) Start(port string) error {
-	logger.InitLogger(slog.LevelInfo)
-	slog.Info("Starting Real-Time Dashboard Server on port",
-		slog.String("port", port),
-	)
-
-	// Listen and serve using our configured router multiplexer
-	err := http.ListenAndServe(port, s.router)
-	if err != nil {
-		return fmt.Errorf("server failed: %w", err)
-	}
-
-	return nil
-}
-
-// Structured logging
-func LoggingMiddleWare(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-
-		logger.InitLogger(slog.LevelInfo)
-
-		// call next handler
-		next.ServeHTTP(w, r)
-
-		duraration := time.Since(start)
-
-		slog.Info("handled HTTP request",
-			slog.String("method", r.Method),
-			slog.String("path", r.URL.Path),
-			slog.String("remote_addr", r.RemoteAddr),
-			slog.Duration("duration", duraration),
-		)
-	})
 }
 
 func fileExists(fsys fs.FS, name string) bool {
@@ -152,40 +115,46 @@ func fileExists(fsys fs.FS, name string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func findFrontendEntryAssets(fsys fs.FS) (jsPath string, cssPath string) {
-	entries, err := fs.ReadDir(fsys, "assets")
+func readEmbeddedIndex(fsys fs.FS) ([]byte, bool) {
+	if !fileExists(fsys, "index.html") {
+		return nil, false
+	}
+	data, err := fs.ReadFile(fsys, "index.html")
 	if err != nil {
-		return "", ""
+		return nil, false
 	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasPrefix(name, "index-") && strings.HasSuffix(name, ".js") {
-			jsPath = "/assets/" + name
-		} else if strings.HasPrefix(name, "styles-") && strings.HasSuffix(name, ".css") {
-			cssPath = "/assets/" + name
-		}
-	}
-	return jsPath, cssPath
+	return data, true
 }
 
-func buildEmbeddedIndexHTML(entryJS, entryCSS string) string {
-	var headTags strings.Builder
-	headTags.WriteString(`<meta charset="UTF-8" />`)
-	headTags.WriteString(`<meta name="viewport" content="width=device-width, initial-scale=1.0" />`)
-	headTags.WriteString(`<title>Kubeclusterflow — Live Pod & Helm Release Streams</title>`)
-	headTags.WriteString(`<link rel="icon" href="/favicon.png" />`)
-	if entryCSS != "" {
-		headTags.WriteString(fmt.Sprintf(`<link rel="stylesheet" href="%s" />`, entryCSS))
+// Start runs the HTTP server on the given address (e.g. ":8200").
+func (s *Server) Start(port string) error {
+	logger.InitLogger(slog.LevelInfo)
+	slog.Info("Starting Real-Time Dashboard Server on port",
+		slog.String("port", port),
+	)
+
+	err := http.ListenAndServe(port, LoggingMiddleWare(s.router))
+	if err != nil {
+		return fmt.Errorf("server failed: %w", err)
 	}
 
-	var bodyTags strings.Builder
-	bodyTags.WriteString(`<div id="root"></div>`)
-	if entryJS != "" {
-		bodyTags.WriteString(fmt.Sprintf(`<script type="module" src="%s"></script>`, entryJS))
-	}
+	return nil
+}
 
-	return fmt.Sprintf("<!doctype html>\n<html lang=\"en\">\n<head>%s</head>\n<body>%s</body>\n</html>\n", headTags.String(), bodyTags.String())
+// LoggingMiddleWare logs HTTP requests with timing.
+func LoggingMiddleWare(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+
+		next.ServeHTTP(w, r)
+
+		duration := time.Since(start)
+
+		slog.Info("handled HTTP request",
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.String("remote_addr", r.RemoteAddr),
+			slog.Duration("duration", duration),
+		)
+	})
 }
